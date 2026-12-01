@@ -44,4 +44,4 @@ def test_cli_evaluate(tmp_path, capsys):
 def test_quick_evaluate_on_pumps():
     from hicle import evaluate, load_example
     r = evaluate(load_example("pumps"), target="fault_soon", time="step", unit="pump", protocol="unit", n_jobs=1)
-    assert 0 <= r.f1 <= 100 and len(r.members) == 5 and "HiCLE TEST F1" in str(r)
+    assert 0 <= r.f1 <= 100 and len(r.members) == 5 and "HiCLE F1 on the test data" in str(r)

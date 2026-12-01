@@ -24,9 +24,13 @@ class Result:
     model: object = None
 
     def __str__(self):
-        lines = [f"HiCLE TEST F1: {self.f1:.2f}  ({self.protocol} protocol, TRAIN {self.n_train} rows, TEST {self.n_test} rows)"]
-        lines += [f"  {name}: {v:.2f}  (HiCLE minus: {self.f1 - v:+.2f})" for name, v in self.references.items()]
-        lines.append("  members: " + ", ".join(self.members))
+        from .names import label
+        setting = "new units never seen in training" if self.protocol == "unit" else "a later period"
+        lines = [f"HiCLE F1 on the test data: {self.f1:.2f} (0 to 100, higher is better; {setting}; "
+                 f"trained on {self.n_train:,} rows, tested on {self.n_test:,} rows)"]
+        lines += [f"  {name}: {v:.2f}  (HiCLE better by {self.f1 - v:+.2f})" for name, v in self.references.items()]
+        lines.append("  The 5 combinations HiCLE chose:")
+        lines += [f"    {label(k)}" for k in self.members]
         return "\n".join(lines)
 
 

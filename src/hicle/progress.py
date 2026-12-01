@@ -60,19 +60,24 @@ class Stage:
     def draw(self):
         if not self.bar:
             return
-        el = time.time() - self.t0; frac = min(self.got / self.work, 1.0); w = 26; k = int(w * frac)
+        import shutil
+        el = time.time() - self.t0; frac = min(self.got / self.work, 1.0); w = 20; k = int(w * frac)
         rem = max(el / frac - el, 0) if frac > 0 else 0
+        left = "~" + _fmt(rem) + " left" if frac > 0 else "estimating"
+        pct, cnt, ela = f"{100 * frac:3.0f}%", f"{self.done}/{self.n}", f"{_fmt(el)} elapsed"
+        fixed = len(self.stage) + 2 + w + 1 + len(pct) + 2 + len(cnt) + 2 + len(ela) + 2 + len(left) + 2
+        room = max(shutil.get_terminal_size((100, 20)).columns - 1 - fixed, 0)   # the line never wraps
+        what = self.what[:room].ljust(room)
         bar = self.c("32", self.full * k) + self.c("90", self.empty * (w - k))
-        left = self.c("36", "~" + _fmt(rem) + " left") if frac > 0 else self.c("36", "estimating")
-        line = (f"\r{self.c('1', self.stage)}  {bar} {self.c('1', f'{100 * frac:3.0f}%')}  {self.done}/{self.n}  "
-                f"{_fmt(el)} elapsed  {left}  {self.c('90', self.what[:34]):34s}")
+        line = (f"\r{self.c('1', self.stage)}  {bar} {self.c('1', pct)}  {cnt}  {ela}  {self.c('36', left)}  {self.c('90', what)}")
         sys.stderr.write(line); sys.stderr.flush()
 
     def close(self):
         if self.bar:
-            self.stop.set(); sys.stderr.write("\r" + " " * 132 + "\r"); sys.stderr.flush()
+            import shutil
+            self.stop.set(); sys.stderr.write("\r" + " " * (shutil.get_terminal_size((100, 20)).columns - 1) + "\r"); sys.stderr.flush()
         if self.verbose:
-            say(f"{self.stage}: {self.note or f'{self.n} steps'} in {time.time() - self.t0:.0f} s")
+            say(f"{self.stage} - done in {time.time() - self.t0:.0f} s: {self.note or f'{self.n} steps'}")
 
 
 def say(msg: str):

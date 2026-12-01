@@ -24,15 +24,21 @@ from . import __version__
 from .features import ContextFeatures
 from .learners import fit_predict
 from .model import HiCLE, f1
+from .names import describe
 from .progress import Stage
 
 EXAMPLES = {
-    "pumps": dict(file=None, target="fault_soon", time="step", unit="pump", static=None, protocol="unit", horizon=0,
-                  about="Pumps (synthetic, seconds): 8 pumps, 200 steps, vibration and temperature; every pump has its own sensor level; target = fault within the next 10 steps; TEST pumps have no training row."),
+    "pumps": dict(file=None, target="fault_soon", time="step", unit="pump", static=None, protocol="unit", horizon=0, noun=("pump", "pumps"),
+                  about="Example: 8 pumps (synthetic data), 200 time steps each, with a vibration and a temperature sensor.\n"
+                        "Goal: warn when a pump will fail within the next 10 steps, for pumps the model has never seen."),
     "cmapss": dict(file="cmapss_fd001.csv.gz", target="target", time="cycle", unit="engine", static="setting1,setting2,setting3", protocol="unit", horizon=0,
-                   about="NASA C-MAPSS FD001: turbofan engines; target = remaining useful life of at most 30 cycles; TEST engines have no training row."),
+                   noun=("engine", "engines"),
+                   about="Example: NASA C-MAPSS FD001, 100 simulated jet engines run until failure, 21 sensors each.\n"
+                         "Goal: flag an engine in its last 30 cycles before failure, for engines the model has never seen."),
     "occupancy": dict(file="occupancy.csv.gz", target="target", time="minute", unit=None, static="hour_sin,hour_cos,weekend", protocol="time", horizon=15,
-                      about="UCI Occupancy Detection: one office room per minute; target = room occupied 15 minutes ahead; TEST follows TRAIN in time."),
+                      noun=("room", "rooms"),
+                      about="Example: UCI Occupancy, one office room measured every minute (light, CO2, temperature, humidity).\n"
+                            "Goal: predict whether the room will be occupied 15 minutes ahead, on days after the training period."),
 }
 
 
@@ -48,7 +54,7 @@ def _print(con, text):
     (con.print if con else print)(text)
 
 
-def load_panel(df: pd.DataFrame, target: str, time: str, unit: str | None, static: str | None):
+def load_panel(df: pd.DataFrame, target: str, time: str, unit: str | None = None, static: str | None = None):
     """Arrays of a panel from a data frame: X (channels), G (static), y (-1 where the target is empty), unit, order."""
     stat = [c for c in (static.split(",") if static else []) if c]
     for c in [target, time] + ([unit] if unit else []) + stat:
@@ -60,7 +66,14 @@ def load_panel(df: pd.DataFrame, target: str, time: str, unit: str | None, stati
     yv = df[target]; labelled = yv.notna().to_numpy(); codes, classes = pd.factorize(yv[labelled], sort=True); y = np.full(len(df), -1); y[labelled] = codes
     u = pd.factorize(df[unit], sort=True)[0] if unit else np.zeros(len(df), int)
     return dict(X=df[chans].to_numpy(np.float32), G=df[stat].to_numpy(np.float32) if stat else np.zeros((len(df), 0), np.float32), y=y, unit=u,
-                order=df[time].to_numpy(), labels=np.asarray(classes), channels=chans, static=stat)
+                order=df[time].to_numpy(), labels=_tidy(np.asarray(classes)), channels=chans, static=stat)
+
+
+def _tidy(labels):
+    """Class names as written by the user: whole-number floats (1.0) are shown as integers (1)."""
+    if labels.dtype.kind == "f" and np.all(np.mod(labels, 1) == 0):
+        return labels.astype(np.int64)
+    return labels
 
 
 def split(panel, protocol, horizon, test_share, seed):
@@ -82,59 +95,96 @@ def cap(rows, n, seed):
     return rows
 
 
+REF_NOW = "LightGBM on the current row only (no history)"
+REF_WIN = "Gradient boosting on a fixed short window"
+
+
 def _baselines(panel, tr, te, classes, seed, verbose=1):
     """Two simple references on the same rows: LightGBM on the current row only, and HGB on the short-context scale."""
     X, G, u, o = panel["X"], panel["G"], panel["unit"], panel["order"]; ytr, yte = panel["y"][tr], panel["y"][te]
     raw = np.c_[X, G]; out = {}
-    with Stage("simple references", 2, 2, verbose) as bar:
-        P = fit_predict("lgb", seed, raw[tr], ytr, raw[te], classes)[0]; out["LightGBM, current row only"] = f1(yte, classes[P.argmax(1)], len(classes))
-        bar.step(1, "LightGBM, current row")
+    with Stage("Comparison: 2 simple models", 2, 2, verbose) as bar:
+        P = fit_predict("lgb", seed, raw[tr], ytr, raw[te], classes)[0]; out[REF_NOW] = f1(yte, classes[P.argmax(1)], len(classes))
+        bar.step(1, "LightGBM on the current row")
         f = ContextFeatures().fit(X, u, o, tr); c3 = f.c3(X, G, u, o); st = f.panel_parts(X, G, u, o)["state"]
-        P = fit_predict("hgb", seed, np.c_[c3[tr], st[tr]], ytr, np.c_[c3[te], st[te]], classes)[0]; out["HGB, fixed short window"] = f1(yte, classes[P.argmax(1)], len(classes))
-        bar.step(1, "HGB, fixed short window"); bar.note = "LightGBM on the current row and HGB on a fixed short window"
+        P = fit_predict("hgb", seed, np.c_[c3[tr], st[tr]], ytr, np.c_[c3[te], st[te]], classes)[0]; out[REF_WIN] = f1(yte, classes[P.argmax(1)], len(classes))
+        bar.step(1, "gradient boosting on a short window"); bar.note = "same rows, no choice of views or models"
     return out
+
+
+def _plural(n, one, many):
+    return f"{n:,} {one if n == 1 else many}"
 
 
 def evaluate(df, a, con, title=None):
     panel = load_panel(df, a.target, a.time, a.unit, a.static); tr, te = split(panel, a.protocol, a.horizon, a.test_share, a.seed)
     tr, te = cap(tr, a.max_train, a.seed), cap(te, a.max_test, a.seed + 1)
     if len(np.unique(panel["y"][tr])) < 2:
-        raise SystemExit("TRAIN holds one class only; change --test-share or the data")
+        raise SystemExit("The training part holds only one class; change --test-share or the data.")
+    one, many = getattr(a, "noun", None) or ("unit", "units"); u = panel["unit"]; nch = len(panel["channels"])
     _print(con, f"\n[bold]{title or 'HiCLE evaluation'}[/]" if con else f"\n{title or 'HiCLE evaluation'}")
-    _print(con, f"rows {len(df)}, channels {len(panel['channels'])}, static {len(panel['static'])}, units {len(np.unique(panel['unit']))}, "
-                f"protocol {a.protocol}{f', horizon {a.horizon}' if a.protocol == 'time' else ''}; TRAIN {len(tr)} rows, TEST {len(te)} rows")
+    extra = f" and {_plural(len(panel['static']), 'extra column', 'extra columns')}" if panel["static"] else ""
+    if a.protocol == "unit":
+        _print(con, f"Data: {len(df):,} rows from {_plural(len(np.unique(u)), one, many)}, {_plural(nch, 'sensor channel', 'sensor channels')}{extra}.\n"
+                    f"Training on {len(tr):,} rows from {_plural(len(np.unique(u[tr])), one, many)}; testing on {len(te):,} rows from "
+                    f"{_plural(len(np.unique(u[te])), 'other ' + one, 'other ' + many)} that HiCLE never sees while training.")
+    else:
+        ahead = f", {a.horizon:g} time steps ahead" if a.horizon else ""
+        _print(con, f"Data: {len(df):,} rows, {_plural(nch, 'sensor channel', 'sensor channels')}{extra}.\n"
+                    f"Training on {len(tr):,} rows from the earlier period; testing on {len(te):,} rows from the later period{ahead}.")
+    _print(con, "HiCLE tries 28 combinations (4 views of the past rows x 7 models), tests each one the way it will be used, "
+                "and keeps the 5 best.\n")
     t0 = _time.perf_counter(); v = 0 if getattr(a, "quiet", False) else 1
     m = HiCLE(protocol=a.protocol, horizon=a.horizon, seed=a.seed_learners, n_jobs=a.jobs, verbose=v).fit(panel["X"], panel["y"], panel["unit"], panel["order"], tr, G=panel["G"])
-    pred = m.predict(panel["X"], panel["unit"], panel["order"], te, G=panel["G"]); score = f1(panel["y"][te], pred, len(m.classes_)); t_fit = _time.perf_counter() - t0
-    refs = _baselines(panel, tr, te, m.classes_, a.seed_learners, v)
-    rows = [("HiCLE (five members)", score)] + list(refs.items())
-    metric = "macro F1" if len(m.classes_) == 2 else "weighted F1"
+    pred = m.predict(panel["X"], panel["unit"], panel["order"], te, G=panel["G"]); score = f1(panel["y"][te], pred, len(m.classes_))
+    refs = _baselines(panel, tr, te, m.classes_, a.seed_learners, v); t_all = _time.perf_counter() - t0
+    rows = [("HiCLE (average of its 5 best combinations)", score)] + list(refs.items())
+    held = f"held-back {many}" if a.protocol == "unit" else "later parts of the training period"
     if con:
         from rich.table import Table
-        tb = Table(title=f"TEST {metric} (%)"); tb.add_column("Predictor"); tb.add_column(metric, justify="right"); tb.add_column("HiCLE minus", justify="right")
-        for name, v in rows:
-            tb.add_row(name, f"{v:.2f}", "" if name.startswith("HiCLE") else f"{score - v:+.2f}")
+        tb = Table(title="\nScore on the test data", caption="F1 score from 0 to 100, higher is better; it weighs missed events and false alarms together.",
+                   caption_justify="left")
+        tb.add_column("Model"); tb.add_column("F1", justify="right"); tb.add_column("HiCLE better by", justify="right")
+        for name, val in rows:
+            tb.add_row(f"[bold]{name}[/]" if name.startswith("HiCLE") else name, f"{val:.2f}", "" if name.startswith("HiCLE") else f"{score - val:+.2f}")
         con.print(tb)
-        mt = Table(title="Selected members (out-of-fold F1 on TRAIN)"); mt.add_column("Scale"); mt.add_column("Learner"); mt.add_column("OOF F1", justify="right")
+        mt = Table(title="\nThe 5 combinations HiCLE chose", caption=f"Score while choosing: F1 on {held}, inside the training data.", caption_justify="left")
+        mt.add_column("View of the past rows"); mt.add_column("Model"); mt.add_column("Score while choosing", justify="right")
         for k in m.report_.members:
-            s, l = k.split("_", 1); mt.add_row(s, l, f"{m.report_.oof_f1[k]:.2f}")
+            view, model = describe(k); mt.add_row(view, model, f"{m.report_.oof_f1[k]:.2f}")
         con.print(mt)
     else:
-        for name, v in rows:
-            print(f"{name:32s} {v:6.2f}")
-        print("members:", ", ".join(m.report_.members))
-    folds = "3 time blocks, blocks 1 and 2 validated forward in time" if a.protocol == "time" else f"{m.report_.inner_folds} folds of training units"
-    _print(con, f"inner validation: {folds}; validated rows {m.report_.validated_rows}; "
-                f"wall time {t_fit:.0f} s (features {m.report_.seconds['features']:.0f} s)")
+        print("\nScore on the test data (F1, 0 to 100, higher is better)")
+        for name, val in rows:
+            print(f"  {name:48s} {val:6.2f}" + ("" if name.startswith("HiCLE") else f"   HiCLE better by {score - val:+.2f}"))
+        print("The 5 combinations HiCLE chose:")
+        for k in m.report_.members:
+            view, model = describe(k); print(f"  {model} on {view}  (score while choosing {m.report_.oof_f1[k]:.2f})")
+    _print(con, f"Total time: {t_all:.0f} s.")
     return score, refs, m
 
 
-def _demo_takeaway(con, example, score, refs):
-    best = max(refs.values()); lines = [f"HiCLE reached {score:.2f} against {best:.2f} for the stronger simple reference ({score - best:+.2f} points)."]
-    lines.append("Inner validation followed the deployment setting: " + ("forward time blocks with a 15-minute label gap for a later period." if example == "occupancy"
-                 else "folds of training units for units never seen in training."))
-    nxt = {"pumps": "cmapss (real engines, about a minute)", "cmapss": "occupancy (a real new-period task)", "occupancy": "cmapss (a real new-unit task)"}[example]
-    lines.append(f"Next: hicle demo --example {nxt}, or run hicle evaluate on a CSV of your own.")
+def _demo_takeaway(con, example, score, refs, members):
+    one, many = EXAMPLES[example]["noun"]; best_name = max(refs, key=refs.get); best = refs[best_name]
+    diff = score - best
+    lines = [f"HiCLE scored {score:.2f}, " + (f"{diff:.2f} points higher than" if diff >= 0 else f"{-diff:.2f} points lower than") + f" the better simple model ({best:.2f})."]
+    views = [k.split("_", 1)[0] for k in members]
+    if sum(v == "shortu" for v in views) >= 3:
+        lines.append(f"Why: every {one} has its own normal sensor level. HiCLE chose views that compare each {one} with its own past, "
+                     "which a model reading only the current row, or a short window, cannot do.")
+    elif sum(v in ("long", "joint") for v in views) >= 3:
+        lines.append("Why: HiCLE chose views with the long history (the last 160 rows), which show slow trends that the current "
+                     "row and a short window miss.")
+    else:
+        lines.append("Why: HiCLE tested 28 combinations and averaged the 5 that did best, instead of relying on one fixed model.")
+    if EXAMPLES[example]["protocol"] == "unit":
+        lines.append(f"It chose them by testing on whole {many} left out of training: the same situation as a new {one} in use.")
+    else:
+        lines.append("It chose them by testing on later parts of the training period: the same situation as predicting the future.")
+    nxt = {"pumps": "hicle demo --example cmapss     (real jet engines, about a minute)",
+           "cmapss": "hicle demo --example occupancy  (a real room, predicting the future)",
+           "occupancy": "hicle demo --example cmapss     (real jet engines never seen in training)"}[example]
+    lines += ["", f"Next: {nxt}", "  or: hicle evaluate --data your_file.csv --target ... --time ... --unit ... --protocol unit"]
     if con:
         from rich.panel import Panel
         con.print(Panel("\n".join(lines), title="What this demo shows", border_style="green", expand=False))
@@ -180,8 +230,10 @@ def main(argv=None):
         ex = EXAMPLES[a.example]; df = load_example(a.example)
         args = argparse.Namespace(target=ex["target"], time=ex["time"], unit=ex["unit"], static=ex["static"], protocol=ex["protocol"], horizon=ex["horizon"], jobs=a.jobs,
                                   seed=0, seed_learners=20118, test_share=0.5, max_train=5000 if a.full else 800 if a.quick else 1500,
-                                  max_test=10000 if a.full else 800 if a.quick else 1500, quiet=a.quiet)
-        _print(con, ex["about"]); score, refs, _ = evaluate(df, args, con, title=f"HiCLE demo: {a.example}"); _demo_takeaway(con, a.example, score, refs)
+                                  max_test=10000 if a.full else 800 if a.quick else 1500, quiet=a.quiet,
+                                  noun=ex["noun"])
+        _print(con, ex["about"]); score, refs, m = evaluate(df, args, con, title=f"HiCLE demo: {a.example}")
+        _demo_takeaway(con, a.example, score, refs, m.report_.members)
     elif a.cmd == "evaluate":
         evaluate(pd.read_csv(a.data), a, con)
     elif a.cmd == "fit":
@@ -192,7 +244,11 @@ def main(argv=None):
             panel["X"], panel["y"], panel["unit"], panel["order"], tr, G=panel["G"])
         m._oof = m._val = None; m.verbose = 0
         joblib.dump(dict(model=m, columns=dict(target=a.target, time=a.time, unit=a.unit, static=a.static), labels=panel["labels"], version=__version__), a.out)
-        _print(con, f"saved {a.out}; members: {', '.join(m.report_.members)}")
+        from .names import label
+        _print(con, f"Saved the model to {a.out}. The 5 combinations HiCLE chose:")
+        for k in m.report_.members:
+            _print(con, f"  - {label(k)}")
+        _print(con, f"Use it with: hicle predict --model {a.out} --data new_rows.csv --out predictions.csv")
     elif a.cmd == "predict":
         import joblib
         b = joblib.load(a.model); c = b["columns"]; df = pd.read_csv(a.data)
@@ -203,7 +259,9 @@ def main(argv=None):
         P = b["model"].predict_proba(panel["X"], panel["unit"], panel["order"], rows, G=panel["G"]); lab = b["labels"]
         out = pd.DataFrame({"row": rows, "prediction": lab[P.argmax(1)]}); out[[f"p_{x}" for x in lab]] = P
         if a.out:
-            out.to_csv(a.out, index=False); _print(con, f"wrote {len(out)} predictions to {a.out}")
+            out.to_csv(a.out, index=False)
+            _print(con, f"Wrote {len(out):,} predictions to {a.out}: 'row' is the row number in the input file, 'prediction' the "
+                        f"predicted class, and each 'p_' column the probability of one class.")
         else:
             print(out.to_csv(index=False))
     return 0

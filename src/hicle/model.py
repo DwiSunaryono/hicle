@@ -22,6 +22,7 @@ from joblib import Parallel, delayed
 
 from .features import SCALES, ContextFeatures
 from .learners import LEARNERS, fit_predict, predict
+from .names import label
 from .progress import Stage, say
 
 SEED = 20118
@@ -58,7 +59,7 @@ def plan_jobs(n_jobs, data_bytes: float):
     per_job = max(300e6, 30 * float(data_bytes))
     auto = max(1, min(cores - 1, int(free // per_job)))
     jobs = auto if n_jobs in (None, -1) else max(1, min(int(n_jobs), cores))
-    return jobs, f"{cores} CPU cores, {free / 1e9:.1f} GB memory free -> {jobs} parallel fits"
+    return jobs, f"{cores} CPU cores and {free / 1e9:.1f} GB free memory, so {jobs} models are trained at the same time"
 
 
 def _job(name, seed, Xt, yt, Xq, classes, rows):
@@ -112,19 +113,19 @@ class HiCLE:
         tr = np.asarray(train_rows); y = np.asarray(y); ytr = y[tr].astype(int); classes = np.unique(ytr); n_raw = X.shape[1] + G.shape[1]
         self.features_ = ContextFeatures().fit(X, unit, order, tr, reference_rows); self.n_raw_ = n_raw; self.classes_ = classes
         use_catch = any(s in ("long", "joint") for s in self.scales); n_b = -(-len(tr) // 256) if use_catch else 0
-        with Stage("context features", 2 + n_b, 2 * 256 + len(tr) * use_catch, self.verbose) as st:
-            c3_all = self.features_.c3(X, G, unit, order); st.step(256, "short-context")
-            parts = self.features_.panel_parts(X, G, unit, order); st.step(256, "state and unit-normalised")
-            st.what = "catch22 (compiled on first use, once)"
-            catch_tr = self.features_.catch22(X, unit, order, tr, progress=lambda n: st.step(n, "catch22 summaries of 160 rows")) if use_catch \
+        with Stage("1/4 Reading past rows", 2 + n_b, 2 * 256 + len(tr) * use_catch, self.verbose) as st:
+            c3_all = self.features_.c3(X, G, unit, order); st.step(256, "short window of each row")
+            parts = self.features_.panel_parts(X, G, unit, order); st.step(256, "each unit's own baseline")
+            st.what = "long history (first run also compiles, once)"
+            catch_tr = self.features_.catch22(X, unit, order, tr, progress=lambda n: st.step(n, "long history of 160 rows")) if use_catch \
                 else np.zeros((len(tr), 0), np.float32)
             full = self._scale_rows(c3_all, catch_tr, parts, tr, n_raw)
-            st.note = f"four scales for {len(tr)} TRAIN rows"
+            st.note = f"four views for {len(tr):,} training rows"
         t_feat = _time.perf_counter()
 
         jobs_n, plan = plan_jobs(self.n_jobs, max(m.nbytes for m in full.values())); self.jobs_used_ = jobs_n
         if self.verbose:
-            say(f"system: {plan}")
+            say(f"Computer: {plan}")
         if folds is None:
             folds = unit_folds(unit[tr]) if self.protocol == "unit" else time_blocks(time[tr])
         oof = {k: np.full((len(tr), len(classes)), np.nan) for k in self.candidates}; jobs = []
@@ -148,20 +149,22 @@ class HiCLE:
                     for l in self.learners:
                         jobs.append((f"{s}_{l}", l, full[s][fit], ytr[fit], full[s][va], va))
         fit_s = 0.
-        with Stage("inner validation", len(jobs), len(jobs), self.verbose) as st:
+        with Stage("2/4 Testing 28 combinations", len(jobs), len(jobs), self.verbose) as st:
             for (k, va), P, _, a, b in Parallel(n_jobs=jobs_n, return_as="generator_unordered")(
                     delayed(_job)(l, self.seed, Xt, yt, Xq, classes, (k, va)) for k, l, Xt, yt, Xq, va in jobs):
-                oof[k][va] = P; fit_s += a + b; st.step(1, f"{k} done")
-            st.note = f"{len(self.candidates)} candidates x {len(jobs) // max(len(self.candidates), 1)} folds"
+                oof[k][va] = P; fit_s += a + b; st.step(1, label(k))
+            rounds = len(jobs) // max(len(self.candidates), 1)
+            st.note = (f"each scored on held-back units, {rounds} rounds" if self.protocol == "unit"
+                       else f"each scored on later parts of the training period, {rounds} rounds")
         val = ~np.isnan(oof[self.candidates[0]][:, 0])
         scores = {k: f1(ytr[val], classes[oof[k][val].argmax(1)], len(classes)) for k in self.candidates}
         members = sorted(self.candidates, key=lambda k: (-scores[k], self.candidates.index(k)))[: self.top]
-        with Stage("five members", len(members), len(members), self.verbose) as st:
+        with Stage("3/4 Training the 5 best", len(members), len(members), self.verbose) as st:
             final = []
             for r in Parallel(n_jobs=jobs_n, return_as="generator")(
                     delayed(_job)(k.split("_", 1)[1], self.seed, full[k.split("_", 1)[0]], ytr, full[k.split("_", 1)[0]][:1], classes, k) for k in members):
-                final.append(r); st.step(1, f"{r[0]} refitted")
-            st.note = "refitted on all TRAIN rows: " + ", ".join(members)
+                final.append(r); st.step(1, label(r[0]))
+            st.note = "now on all training rows"
         self.members_ = {k: fitted for k, _, fitted, _, _ in final}
         self.report_ = Report(self.protocol, classes.tolist(), scores, members, len(np.unique(folds)), int(val.sum()),
                               dict(features=t_feat - t_start, candidates=fit_s + sum(a + b for _, _, _, a, b in final), total=_time.perf_counter() - t_start))
@@ -172,15 +175,15 @@ class HiCLE:
     def predict_proba(self, X, unit, order, rows, G=None, time=None):
         X, G, unit, order, time = self._panel(X, G, unit, order, time); rows = np.asarray(rows)
         need_catch = any(k.split("_", 1)[0] in ("long", "joint") for k in self.members_); n_b = -(-len(rows) // 256) if need_catch else 0
-        with Stage("prediction", 3 + n_b, 3 * 256 + len(rows) * need_catch, self.verbose) as st:
-            c3_all = self.features_.c3(X, G, unit, order); st.step(256, "short-context")
-            parts = self.features_.panel_parts(X, G, unit, order); st.step(256, "state and unit-normalised")
-            st.what = "catch22 (compiled on first use, once)"
-            catch = self.features_.catch22(X, unit, order, rows, progress=lambda n: st.step(n, "catch22 summaries of 160 rows")) if need_catch \
+        with Stage("4/4 Predicting", 3 + n_b, 3 * 256 + len(rows) * need_catch, self.verbose) as st:
+            c3_all = self.features_.c3(X, G, unit, order); st.step(256, "short window of each row")
+            parts = self.features_.panel_parts(X, G, unit, order); st.step(256, "each unit's own baseline")
+            st.what = "long history (first run also compiles, once)"
+            catch = self.features_.catch22(X, unit, order, rows, progress=lambda n: st.step(n, "long history of 160 rows")) if need_catch \
                 else np.zeros((len(rows), 0), np.float32)
             sc = self._scale_rows(c3_all, catch, parts, rows, self.n_raw_)
             P = sum(predict(f, sc[k.split("_", 1)[0]], self.classes_) for k, f in self.members_.items()) / len(self.members_)
-            st.step(256, "five members"); st.note = f"{len(rows)} rows"
+            st.step(256, "averaging the 5 models"); st.note = f"{len(rows):,} rows"
         return P
 
     def predict(self, X, unit, order, rows, G=None, time=None):
