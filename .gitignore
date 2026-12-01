@@ -4,5 +4,6 @@ build/
 *.egg-info/
 __pycache__/
 .pytest_cache/
-reproduction/
+reproduction/*
+!reproduction/tuning/
 zenodo/

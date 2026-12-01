@@ -280,3 +280,7 @@ numpy, pandas or the learners can move scores slightly, mostly through the logis
 ```bash
 pip install -r requirements-reproduction.txt hicle
 ```
+
+The folder [`reproduction/tuning/`](reproduction/tuning/) holds the comparison of fixed and tuned learner settings
+reported in the accompanying article: the protocol, the runners, the per-task scores, and `eval_tuned.py`, which
+recomputes the reported contrasts from those scores (see [`reproduction/tuning/README.md`](reproduction/tuning/README.md)).

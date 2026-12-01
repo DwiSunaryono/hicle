@@ -14,3 +14,4 @@
 - Progress display on the terminal for every stage (bar, elapsed and remaining time) and a closing line per stage;
   `--quiet` on the command line, `verbose` in Python.
 - catch22 features from a vendored copy of aeon 1.3.0, kept aligned with the evaluation.
+- `reproduction/tuning/`: protocol, runners, per-task scores and evaluator of the fixed versus tuned learner comparison.
