@@ -116,7 +116,9 @@ class ContextFeatures:
         s = cross(np.clip(np.nan_to_num((X - mean) / sd), -20, 20))
         return np.c_[raw, s, context(X, unit, order), context(s, unit, order)].astype(np.float32)
 
-    def catch22(self, X, unit, order, rows):
+    def catch22(self, X, unit, order, rows, progress=None):
+        """catch22 summaries of the previous HISTORY rows and the current row, in batches of 256 rows;
+        ``progress(n)``, when given, is called after each batch with its number of rows."""
         from ._catch22 import Catch22  # vendored aeon 1.3.0 implementation, aligned with the evaluation
         X = np.asarray(X, np.float32); xn = np.nan_to_num((X - self.ref_mean_) / self.ref_sd_, nan=0, posinf=0, neginf=0)
         ext = Catch22(n_jobs=self.n_jobs)
@@ -124,7 +126,12 @@ class ContextFeatures:
         def seq(ix):
             return np.ascontiguousarray(np.concatenate([histories(xn, unit, order, ix, HISTORY), xn[ix, None, :]], axis=1).transpose(0, 2, 1))
         ext.fit(seq(rows[: min(32, len(rows))]))  # Catch22 is stateless; fit only sets the transformer up
-        return np.concatenate([np.asarray(ext.transform(seq(rows[j:j + 256])), dtype=np.float32) for j in range(0, len(rows), 256)])
+        out = []
+        for j in range(0, len(rows), 256):
+            out.append(np.asarray(ext.transform(seq(rows[j:j + 256])), dtype=np.float32))
+            if progress:
+                progress(len(rows[j:j + 256]))
+        return np.concatenate(out)
 
     def panel_parts(self, X, G, unit, order):
         """Row-wise parts that do not depend on fitted statistics: state and unit-normalised context."""

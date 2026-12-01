@@ -24,8 +24,8 @@ Every feature of a row uses rows of the same unit up to that row only.
 
 ## Installation
 
-> **Release status:** `hicle` is not on PyPI yet. Until the first release, replace `pip install hicle` with
-> `pip install https://github.com/DwiSunaryono/hicle/archive/refs/heads/main.zip`.
+> If `pip install hicle` reports "No matching distribution found" although Python is 3.10 or later, install from
+> GitHub instead: `pip install https://github.com/DwiSunaryono/hicle/archive/refs/heads/main.zip`.
 
 Python 3.10 or later (check with `python3 --version`). Installing into a fresh virtual environment keeps HiCLE apart
 from other projects. HiCLE runs on the CPU only, so no GPU library is needed. Choose your system:
@@ -38,7 +38,7 @@ python3 -m venv ~/hicle-env
 source ~/hicle-env/bin/activate
 pip install --upgrade pip
 pip install hicle
-hicle demo --quick
+hicle demo
 ```
 
 If `python3 -m venv` reports that `ensurepip` is missing (Debian, Ubuntu), install it first with
@@ -54,7 +54,7 @@ python3.12 -m venv ~/hicle-env
 source ~/hicle-env/bin/activate
 pip install --upgrade pip
 pip install hicle
-hicle demo --quick
+hicle demo
 ```
 
 The `python3` that ships with macOS is Python 3.9, which is too old for HiCLE (pip then reports "No matching
@@ -72,7 +72,7 @@ py -m venv %USERPROFILE%\hicle-env
 %USERPROFILE%\hicle-env\Scripts\activate
 python -m pip install --upgrade pip
 pip install hicle
-hicle demo --quick
+hicle demo
 ```
 
 If the first line gives an error, for example "'py' is not recognized" or "Unable to create process using ...", use
@@ -128,13 +128,27 @@ pump-specific sensor level that misleads a model looking at the current row only
 ## Quick start
 
 ```bash
-hicle demo                      # new units: NASA C-MAPSS FD001, engines never seen in training
-hicle demo --example occupancy  # later period: UCI Occupancy, room occupied 15 minutes ahead
-hicle demo --quick              # fewer rows, about a minute on a laptop
+hicle demo                      # synthetic pumps, new units: about 10 s
+hicle demo --example cmapss     # real data, new units: NASA C-MAPSS FD001, engines never seen in training (about a minute)
+hicle demo --example occupancy  # real data, later period: UCI Occupancy, room occupied 15 minutes ahead (about 15 s)
 ```
 
-The demo prints TEST F1 of HiCLE against LightGBM on the current row only and HGB on a fixed short window, and the
-five selected members.
+`--quick` uses fewer rows on the real examples, and `--full` the row caps of the evaluation (TRAIN up to 5,000 rows,
+TEST up to 10,000), which takes several minutes. Times are for a desktop CPU with 4 to 16 cores; the first run adds
+10 to 20 s once, while the catch22 features are compiled.
+
+Every demo prints TEST F1 of HiCLE against LightGBM on the current row only and HGB on a fixed short window, the five
+selected members, and a short panel, *What this demo shows*, that names the next example to try.
+
+While it runs, a progress bar on the terminal shows each stage: context features of the training rows, inner
+validation (28 candidates over 3 folds, fitted in parallel), refitting of the five members, and
+prediction, with the elapsed time and an estimate of the remaining time. A short line closes every stage. `--quiet`
+turns this off; in Python, pass `verbose=1` to `HiCLE` for the same display.
+
+The number of parallel fits is chosen from what the machine has free: all usable CPU cores but one, reduced when the
+available memory would not hold that many fits (about 30 times the size of the feature matrix each, at least 300 MB).
+The first line of the run reports the choice. `--jobs N` (`n_jobs=N` in Python) sets it by hand. Every fit is
+single-threaded, so the results do not depend on the number of parallel fits.
 
 ## Your own data
 

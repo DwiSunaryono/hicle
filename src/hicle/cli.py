@@ -1,6 +1,6 @@
 """Command line: hicle demo | evaluate | fit | predict.
 
-  hicle demo [--example cmapss|occupancy] [--quick] [--jobs N]
+  hicle demo [--example pumps|cmapss|occupancy] [--quick | --full] [--jobs N]
   hicle evaluate --data file.csv --target y --time t [--unit u] [--static a,b] --protocol unit|time [--horizon h]
   hicle fit      --data file.csv --target y --time t [--unit u] [--static a,b] --protocol unit|time [--horizon h] --out model.joblib
   hicle predict  --model model.joblib --data file.csv [--out predictions.csv]
@@ -24,6 +24,7 @@ from . import __version__
 from .features import ContextFeatures
 from .learners import fit_predict
 from .model import HiCLE, f1
+from .progress import Stage
 
 EXAMPLES = {
     "pumps": dict(file=None, target="fault_soon", time="step", unit="pump", static=None, protocol="unit", horizon=0,
@@ -81,13 +82,16 @@ def cap(rows, n, seed):
     return rows
 
 
-def _baselines(panel, tr, te, classes, seed):
+def _baselines(panel, tr, te, classes, seed, verbose=1):
     """Two simple references on the same rows: LightGBM on the current row only, and HGB on the short-context scale."""
     X, G, u, o = panel["X"], panel["G"], panel["unit"], panel["order"]; ytr, yte = panel["y"][tr], panel["y"][te]
     raw = np.c_[X, G]; out = {}
-    P = fit_predict("lgb", seed, raw[tr], ytr, raw[te], classes)[0]; out["LightGBM, current row only"] = f1(yte, classes[P.argmax(1)], len(classes))
-    f = ContextFeatures().fit(X, u, o, tr); c3 = f.c3(X, G, u, o); st = f.panel_parts(X, G, u, o)["state"]
-    P = fit_predict("hgb", seed, np.c_[c3[tr], st[tr]], ytr, np.c_[c3[te], st[te]], classes)[0]; out["HGB, fixed short window"] = f1(yte, classes[P.argmax(1)], len(classes))
+    with Stage("simple references", 2, 2, verbose) as bar:
+        P = fit_predict("lgb", seed, raw[tr], ytr, raw[te], classes)[0]; out["LightGBM, current row only"] = f1(yte, classes[P.argmax(1)], len(classes))
+        bar.step(1, "LightGBM, current row")
+        f = ContextFeatures().fit(X, u, o, tr); c3 = f.c3(X, G, u, o); st = f.panel_parts(X, G, u, o)["state"]
+        P = fit_predict("hgb", seed, np.c_[c3[tr], st[tr]], ytr, np.c_[c3[te], st[te]], classes)[0]; out["HGB, fixed short window"] = f1(yte, classes[P.argmax(1)], len(classes))
+        bar.step(1, "HGB, fixed short window"); bar.note = "LightGBM on the current row and HGB on a fixed short window"
     return out
 
 
@@ -99,10 +103,10 @@ def evaluate(df, a, con, title=None):
     _print(con, f"\n[bold]{title or 'HiCLE evaluation'}[/]" if con else f"\n{title or 'HiCLE evaluation'}")
     _print(con, f"rows {len(df)}, channels {len(panel['channels'])}, static {len(panel['static'])}, units {len(np.unique(panel['unit']))}, "
                 f"protocol {a.protocol}{f', horizon {a.horizon}' if a.protocol == 'time' else ''}; TRAIN {len(tr)} rows, TEST {len(te)} rows")
-    t0 = _time.perf_counter()
-    m = HiCLE(protocol=a.protocol, horizon=a.horizon, seed=a.seed_learners, n_jobs=a.jobs).fit(panel["X"], panel["y"], panel["unit"], panel["order"], tr, G=panel["G"])
+    t0 = _time.perf_counter(); v = 0 if getattr(a, "quiet", False) else 1
+    m = HiCLE(protocol=a.protocol, horizon=a.horizon, seed=a.seed_learners, n_jobs=a.jobs, verbose=v).fit(panel["X"], panel["y"], panel["unit"], panel["order"], tr, G=panel["G"])
     pred = m.predict(panel["X"], panel["unit"], panel["order"], te, G=panel["G"]); score = f1(panel["y"][te], pred, len(m.classes_)); t_fit = _time.perf_counter() - t0
-    refs = _baselines(panel, tr, te, m.classes_, a.seed_learners)
+    refs = _baselines(panel, tr, te, m.classes_, a.seed_learners, v)
     rows = [("HiCLE (five members)", score)] + list(refs.items())
     metric = "macro F1" if len(m.classes_) == 2 else "weighted F1"
     if con:
@@ -129,7 +133,7 @@ def _demo_takeaway(con, example, score, refs):
     best = max(refs.values()); lines = [f"HiCLE reached {score:.2f} against {best:.2f} for the stronger simple reference ({score - best:+.2f} points)."]
     lines.append("Inner validation followed the deployment setting: " + ("forward time blocks with a 15-minute label gap for a later period." if example == "occupancy"
                  else "folds of training units for units never seen in training."))
-    nxt = {"pumps": "cmapss (real engines)", "cmapss": "occupancy (a new-period task)", "occupancy": "cmapss (a new-unit task)"}[example]
+    nxt = {"pumps": "cmapss (real engines, about a minute)", "cmapss": "occupancy (a real new-period task)", "occupancy": "cmapss (a real new-unit task)"}[example]
     lines.append(f"Next: hicle demo --example {nxt}, or run hicle evaluate on a CSV of your own.")
     if con:
         from rich.panel import Panel
@@ -145,9 +149,10 @@ def _common(s):
     s.add_argument("--static", default=None, help="comma-separated columns that are not channels (settings, time of day)")
     s.add_argument("--protocol", choices=("unit", "time"), required=True, help="unit: TEST units have no training row; time: TEST follows TRAIN")
     s.add_argument("--horizon", type=float, default=0, help="label horizon in time units (rows whose label reaches a later block are left out)")
-    s.add_argument("--jobs", type=int, default=-1, help="parallel candidate fits (-1 = all cores)")
+    s.add_argument("--jobs", type=int, default=-1, help="parallel candidate fits (-1 = from the free CPU cores and memory)")
     s.add_argument("--seed", type=int, default=0, help="seed of the TRAIN/TEST split and of row caps")
     s.add_argument("--seed-learners", type=int, default=20118, help="seed of the learners")
+    s.add_argument("--quiet", action="store_true", help="no progress bar or stage lines")
 
 
 def main(argv=None):
@@ -155,8 +160,10 @@ def main(argv=None):
     ap.add_argument("--version", action="version", version=f"hicle {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("demo", help="run HiCLE on a bundled public example")
-    s.add_argument("--example", choices=sorted(EXAMPLES), default="cmapss", help="pumps (synthetic, seconds), cmapss (new engines), occupancy (later period)"); s.add_argument("--quick", action="store_true", help="fewer rows (TRAIN 1500, TEST 3000)")
-    s.add_argument("--jobs", type=int, default=-1)
+    s.add_argument("--example", choices=sorted(EXAMPLES), default="pumps", help="pumps (synthetic, seconds; default), cmapss (real engines, new units), occupancy (real room, later period)")
+    s.add_argument("--quick", action="store_true", help="fewer rows on the real examples (TRAIN 800, TEST 800)")
+    s.add_argument("--full", action="store_true", help="rows as in the evaluation (TRAIN up to 5000, TEST up to 10000); takes minutes")
+    s.add_argument("--jobs", type=int, default=-1, help="parallel candidate fits (-1 = from the free CPU cores and memory)"); s.add_argument("--quiet", action="store_true", help="no progress bar or stage lines")
     s = sub.add_parser("evaluate", help="split a CSV into TRAIN and TEST by the protocol and score HiCLE against two simple references")
     s.add_argument("--data", required=True); _common(s)
     s.add_argument("--test-share", type=float, default=0.5); s.add_argument("--max-train", type=int, default=5000); s.add_argument("--max-test", type=int, default=10000)
@@ -165,13 +172,15 @@ def main(argv=None):
     s = sub.add_parser("predict", help="predict the rows of a CSV with a saved model (history rows in the same file)")
     s.add_argument("--model", required=True); s.add_argument("--data", required=True); s.add_argument("--out", default=None)
     s.add_argument("--rows", choices=("all", "unlabelled"), default="all", help="rows to predict")
+    s.add_argument("--quiet", action="store_true", help="no progress bar or stage lines")
     a = ap.parse_args(argv); con = _console()
 
     if a.cmd == "demo":
         from .datasets import load_example
         ex = EXAMPLES[a.example]; df = load_example(a.example)
         args = argparse.Namespace(target=ex["target"], time=ex["time"], unit=ex["unit"], static=ex["static"], protocol=ex["protocol"], horizon=ex["horizon"], jobs=a.jobs,
-                                  seed=0, seed_learners=20118, test_share=0.5, max_train=1500 if a.quick else 5000, max_test=3000 if a.quick else 10000)
+                                  seed=0, seed_learners=20118, test_share=0.5, max_train=5000 if a.full else 800 if a.quick else 1500,
+                                  max_test=10000 if a.full else 800 if a.quick else 1500, quiet=a.quiet)
         _print(con, ex["about"]); score, refs, _ = evaluate(df, args, con, title=f"HiCLE demo: {a.example}"); _demo_takeaway(con, a.example, score, refs)
     elif a.cmd == "evaluate":
         evaluate(pd.read_csv(a.data), a, con)
@@ -179,8 +188,9 @@ def main(argv=None):
         import joblib
         df = pd.read_csv(a.data); panel = load_panel(df, a.target, a.time, a.unit, a.static)
         tr = cap(np.flatnonzero(panel["y"] >= 0), a.max_train, a.seed)
-        m = HiCLE(protocol=a.protocol, horizon=a.horizon, seed=a.seed_learners, n_jobs=a.jobs).fit(panel["X"], panel["y"], panel["unit"], panel["order"], tr, G=panel["G"])
-        m._oof = m._val = None
+        m = HiCLE(protocol=a.protocol, horizon=a.horizon, seed=a.seed_learners, n_jobs=a.jobs, verbose=0 if a.quiet else 1).fit(
+            panel["X"], panel["y"], panel["unit"], panel["order"], tr, G=panel["G"])
+        m._oof = m._val = None; m.verbose = 0
         joblib.dump(dict(model=m, columns=dict(target=a.target, time=a.time, unit=a.unit, static=a.static), labels=panel["labels"], version=__version__), a.out)
         _print(con, f"saved {a.out}; members: {', '.join(m.report_.members)}")
     elif a.cmd == "predict":
@@ -189,6 +199,7 @@ def main(argv=None):
         if c["target"] not in df.columns:
             df[c["target"]] = np.nan
         panel = load_panel(df, c["target"], c["time"], c["unit"], c["static"]); rows = np.arange(len(df)) if a.rows == "all" else np.flatnonzero(panel["y"] < 0)
+        b["model"].verbose = 0 if a.quiet else 1
         P = b["model"].predict_proba(panel["X"], panel["unit"], panel["order"], rows, G=panel["G"]); lab = b["labels"]
         out = pd.DataFrame({"row": rows, "prediction": lab[P.argmax(1)]}); out[[f"p_{x}" for x in lab]] = P
         if a.out:

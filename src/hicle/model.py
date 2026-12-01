@@ -22,6 +22,7 @@ from joblib import Parallel, delayed
 
 from .features import SCALES, ContextFeatures
 from .learners import LEARNERS, fit_predict, predict
+from .progress import Stage, say
 
 SEED = 20118
 
@@ -41,6 +42,23 @@ def unit_folds(unit_train: np.ndarray, seed: int = 777) -> np.ndarray:
 def time_blocks(time_train: np.ndarray) -> np.ndarray:
     """Three consecutive blocks by the tertiles of training time."""
     return np.digitize(time_train, np.quantile(time_train, [1 / 3, 2 / 3]), right=True)
+
+
+def plan_jobs(n_jobs, data_bytes: float):
+    """Parallel fits from what the machine has free: usable CPU cores (one is left for the system) and available memory
+    (each fit is given about 30 times the size of its feature matrix, at least 300 MB). An explicit ``n_jobs`` is capped
+    by the cores. Every fit is single-threaded, so results do not depend on the number of jobs. Returns (jobs, text)."""
+    import os
+    import psutil
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except AttributeError:                               # not available on Windows and macOS
+        cores = os.cpu_count() or 1
+    free = psutil.virtual_memory().available
+    per_job = max(300e6, 30 * float(data_bytes))
+    auto = max(1, min(cores - 1, int(free // per_job)))
+    jobs = auto if n_jobs in (None, -1) else max(1, min(int(n_jobs), cores))
+    return jobs, f"{cores} CPU cores, {free / 1e9:.1f} GB memory free -> {jobs} parallel fits"
 
 
 def _job(name, seed, Xt, yt, Xq, classes, rows):
@@ -71,10 +89,11 @@ class HiCLE:
     """
 
     def __init__(self, protocol: str = "unit", horizon: float = 0, top: int = 5, seed: int = SEED, n_jobs: int = -1,
-                 scales=SCALES, learners=LEARNERS):
+                 scales=SCALES, learners=LEARNERS, verbose: int = 0):
         if protocol not in ("unit", "time", "time-blocked"):
             raise ValueError("protocol must be 'unit', 'time' or 'time-blocked'")
         self.protocol, self.horizon, self.top, self.seed, self.n_jobs = protocol, horizon, top, seed, n_jobs
+        self.verbose = verbose  # 0 silent; 1 progress bar and stage lines on stderr
         self.scales, self.learners = tuple(scales), tuple(learners)
         self.candidates = [f"{s}_{l}" for s in self.scales for l in self.learners]
 
@@ -92,10 +111,20 @@ class HiCLE:
         t_start = _time.perf_counter(); X, G, unit, order, time = self._panel(X, G, unit, order, time)
         tr = np.asarray(train_rows); y = np.asarray(y); ytr = y[tr].astype(int); classes = np.unique(ytr); n_raw = X.shape[1] + G.shape[1]
         self.features_ = ContextFeatures().fit(X, unit, order, tr, reference_rows); self.n_raw_ = n_raw; self.classes_ = classes
-        c3_all = self.features_.c3(X, G, unit, order); parts = self.features_.panel_parts(X, G, unit, order)
-        catch_tr = self.features_.catch22(X, unit, order, tr) if any(s in ("long", "joint") for s in self.scales) else np.zeros((len(tr), 0), np.float32)
-        full = self._scale_rows(c3_all, catch_tr, parts, tr, n_raw); t_feat = _time.perf_counter()
+        use_catch = any(s in ("long", "joint") for s in self.scales); n_b = -(-len(tr) // 256) if use_catch else 0
+        with Stage("context features", 2 + n_b, 2 * 256 + len(tr) * use_catch, self.verbose) as st:
+            c3_all = self.features_.c3(X, G, unit, order); st.step(256, "short-context")
+            parts = self.features_.panel_parts(X, G, unit, order); st.step(256, "state and unit-normalised")
+            st.what = "catch22 (compiled on first use, once)"
+            catch_tr = self.features_.catch22(X, unit, order, tr, progress=lambda n: st.step(n, "catch22 summaries of 160 rows")) if use_catch \
+                else np.zeros((len(tr), 0), np.float32)
+            full = self._scale_rows(c3_all, catch_tr, parts, tr, n_raw)
+            st.note = f"four scales for {len(tr)} TRAIN rows"
+        t_feat = _time.perf_counter()
 
+        jobs_n, plan = plan_jobs(self.n_jobs, max(m.nbytes for m in full.values())); self.jobs_used_ = jobs_n
+        if self.verbose:
+            say(f"system: {plan}")
         if folds is None:
             folds = unit_folds(unit[tr]) if self.protocol == "unit" else time_blocks(time[tr])
         oof = {k: np.full((len(tr), len(classes)), np.nan) for k in self.candidates}; jobs = []
@@ -118,14 +147,21 @@ class HiCLE:
                 for s in self.scales:
                     for l in self.learners:
                         jobs.append((f"{s}_{l}", l, full[s][fit], ytr[fit], full[s][va], va))
-        out = Parallel(n_jobs=self.n_jobs)(delayed(_job)(l, self.seed, Xt, yt, Xq, classes, (k, va)) for k, l, Xt, yt, Xq, va in jobs)
         fit_s = 0.
-        for (k, va), P, _, a, b in out:
-            oof[k][va] = P; fit_s += a + b
+        with Stage("inner validation", len(jobs), len(jobs), self.verbose) as st:
+            for (k, va), P, _, a, b in Parallel(n_jobs=jobs_n, return_as="generator_unordered")(
+                    delayed(_job)(l, self.seed, Xt, yt, Xq, classes, (k, va)) for k, l, Xt, yt, Xq, va in jobs):
+                oof[k][va] = P; fit_s += a + b; st.step(1, f"{k} done")
+            st.note = f"{len(self.candidates)} candidates x {len(jobs) // max(len(self.candidates), 1)} folds"
         val = ~np.isnan(oof[self.candidates[0]][:, 0])
         scores = {k: f1(ytr[val], classes[oof[k][val].argmax(1)], len(classes)) for k in self.candidates}
         members = sorted(self.candidates, key=lambda k: (-scores[k], self.candidates.index(k)))[: self.top]
-        final = Parallel(n_jobs=self.n_jobs)(delayed(_job)(k.split("_", 1)[1], self.seed, full[k.split("_", 1)[0]], ytr, full[k.split("_", 1)[0]][:1], classes, k) for k in members)
+        with Stage("five members", len(members), len(members), self.verbose) as st:
+            final = []
+            for r in Parallel(n_jobs=jobs_n, return_as="generator")(
+                    delayed(_job)(k.split("_", 1)[1], self.seed, full[k.split("_", 1)[0]], ytr, full[k.split("_", 1)[0]][:1], classes, k) for k in members):
+                final.append(r); st.step(1, f"{r[0]} refitted")
+            st.note = "refitted on all TRAIN rows: " + ", ".join(members)
         self.members_ = {k: fitted for k, _, fitted, _, _ in final}
         self.report_ = Report(self.protocol, classes.tolist(), scores, members, len(np.unique(folds)), int(val.sum()),
                               dict(features=t_feat - t_start, candidates=fit_s + sum(a + b for _, _, _, a, b in final), total=_time.perf_counter() - t_start))
@@ -135,11 +171,17 @@ class HiCLE:
     # -- predict ----------------------------------------------------------------------------------------------------
     def predict_proba(self, X, unit, order, rows, G=None, time=None):
         X, G, unit, order, time = self._panel(X, G, unit, order, time); rows = np.asarray(rows)
-        c3_all = self.features_.c3(X, G, unit, order); parts = self.features_.panel_parts(X, G, unit, order)
-        need_catch = any(k.split("_", 1)[0] in ("long", "joint") for k in self.members_)
-        catch = self.features_.catch22(X, unit, order, rows) if need_catch else np.zeros((len(rows), 0), np.float32)
-        sc = self._scale_rows(c3_all, catch, parts, rows, self.n_raw_)
-        return sum(predict(f, sc[k.split("_", 1)[0]], self.classes_) for k, f in self.members_.items()) / len(self.members_)
+        need_catch = any(k.split("_", 1)[0] in ("long", "joint") for k in self.members_); n_b = -(-len(rows) // 256) if need_catch else 0
+        with Stage("prediction", 3 + n_b, 3 * 256 + len(rows) * need_catch, self.verbose) as st:
+            c3_all = self.features_.c3(X, G, unit, order); st.step(256, "short-context")
+            parts = self.features_.panel_parts(X, G, unit, order); st.step(256, "state and unit-normalised")
+            st.what = "catch22 (compiled on first use, once)"
+            catch = self.features_.catch22(X, unit, order, rows, progress=lambda n: st.step(n, "catch22 summaries of 160 rows")) if need_catch \
+                else np.zeros((len(rows), 0), np.float32)
+            sc = self._scale_rows(c3_all, catch, parts, rows, self.n_raw_)
+            P = sum(predict(f, sc[k.split("_", 1)[0]], self.classes_) for k, f in self.members_.items()) / len(self.members_)
+            st.step(256, "five members"); st.note = f"{len(rows)} rows"
+        return P
 
     def predict(self, X, unit, order, rows, G=None, time=None):
         return self.classes_[self.predict_proba(X, unit, order, rows, G, time).argmax(1)]

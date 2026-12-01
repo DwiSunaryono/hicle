@@ -42,7 +42,7 @@ def evaluate(df: pd.DataFrame, target: str, time: str, unit: str | None = None, 
     on TRAIN, and score it on TEST against LightGBM on the current row and HGB on a fixed short window."""
     from .cli import _console, evaluate as _run, load_panel, split, cap
     a = argparse.Namespace(target=target, time=time, unit=unit, static=static, protocol=protocol, horizon=horizon, jobs=n_jobs, seed=seed,
-                           seed_learners=20118, test_share=test_share, max_train=max_train, max_test=max_test)
+                           seed_learners=20118, test_share=test_share, max_train=max_train, max_test=max_test, quiet=not verbose)
     score, refs, m = _run(df, a, _console() if verbose else _Silent())
     panel = load_panel(df, target, time, unit, static); tr, te = split(panel, protocol, horizon, test_share, seed)
     return Result(score, refs, list(m.report_.members), protocol, len(cap(tr, max_train, seed)), len(cap(te, max_test, seed + 1)), m)
