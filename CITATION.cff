@@ -10,6 +10,14 @@ authors:
     given-names: Dwi
     affiliation: "Department of Informatics, Institut Teknologi Sepuluh Nopember, Surabaya, Indonesia"
 version: 1.0.0
+doi: 10.5281/zenodo.24725030
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24725029
+    description: Concept DOI, all versions
+  - type: doi
+    value: 10.5281/zenodo.24725030
+    description: Version 1.0.0
 license: MIT
 repository-code: "https://github.com/DwiSunaryono/hicle"
 keywords:
