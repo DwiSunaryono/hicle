@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "Please cite this software as shown below."
+title: "HiCLE: historical context and learner ensemble with joint selection for sensor and event stream classification"
+abstract: >-
+  HiCLE builds candidates from four historical context scales and seven fixed-setting CPU learners, scores them with
+  inner validation that follows the deployment setting (groups of units for new units, forward time blocks for a later
+  period), and averages the class probabilities of the five candidates with the highest out-of-fold F1.
+authors:
+  - family-names: Sunaryono
+    given-names: Dwi
+    affiliation: "Department of Informatics, Institut Teknologi Sepuluh Nopember, Surabaya, Indonesia"
+version: 1.0.0
+license: MIT
+repository-code: "https://github.com/DwiSunaryono/hicle"
+keywords:
+  - time series classification
+  - sensor streams
+  - context features
+  - ensemble learning
+  - grouped cross-validation

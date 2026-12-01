@@ -1,0 +1,145 @@
+"""HiCLE: joint selection of historical context scales and learners, with validation aligned with the deployment
+setting, and averaging of the probabilities of the five candidates with the highest out-of-fold F1.
+
+Two deployment protocols are supported:
+
+* ``protocol="unit"``: prediction for units (machines, patients, subjects, stations) without training rows. Inner
+  validation uses three folds formed from groups of training units.
+* ``protocol="time"``: prediction for a later period. Inner validation is forward in time: training rows are split into
+  three consecutive blocks, block 1 is scored by candidates fitted on block 0 and block 2 by candidates fitted on blocks
+  0 and 1. Channel standardisation of each fold uses the fold's training rows, and training rows whose label horizon
+  reaches the validation block are left out.
+
+``protocol="time-blocked"`` reproduces an earlier non-shuffled K-fold over three time blocks and is kept for comparison.
+"""
+from __future__ import annotations
+
+import time as _time
+from dataclasses import dataclass, field
+
+import numpy as np
+from joblib import Parallel, delayed
+
+from .features import SCALES, ContextFeatures
+from .learners import LEARNERS, fit_predict, predict
+
+SEED = 20118
+
+
+def f1(y, pred, n_classes: int) -> float:
+    """F1 in percent: macro for two classes, weighted for more."""
+    from sklearn.metrics import f1_score
+    return 100 * f1_score(y, pred, average="macro" if n_classes == 2 else "weighted")
+
+
+def unit_folds(unit_train: np.ndarray, seed: int = 777) -> np.ndarray:
+    """Three inner folds from groups of training units (a random permutation of the units, assigned in turn)."""
+    perm = np.random.default_rng(seed).permutation(np.unique(unit_train)); grp = {u: i % 3 for i, u in enumerate(perm)}
+    return np.array([grp[u] for u in unit_train])
+
+
+def time_blocks(time_train: np.ndarray) -> np.ndarray:
+    """Three consecutive blocks by the tertiles of training time."""
+    return np.digitize(time_train, np.quantile(time_train, [1 / 3, 2 / 3]), right=True)
+
+
+def _job(name, seed, Xt, yt, Xq, classes, rows):
+    from threadpoolctl import threadpool_limits
+    with threadpool_limits(1):
+        P, fitted, a, b = fit_predict(name, seed, Xt, yt, Xq, classes)
+    return rows, P, fitted, a, b
+
+
+@dataclass
+class Report:
+    """What a fit has chosen and measured."""
+    protocol: str
+    classes: list
+    oof_f1: dict = field(default_factory=dict)
+    members: list = field(default_factory=list)
+    inner_folds: int = 0
+    validated_rows: int = 0
+    seconds: dict = field(default_factory=dict)
+
+
+class HiCLE:
+    """Joint selection of context scale and learner with deployment-aligned inner validation.
+
+    Arrays cover a whole panel (training rows, rows to predict, and their history): ``X`` (n x m channels), ``G``
+    (n x g static columns, optional), ``unit`` (n), ``order`` (n, order inside a unit), ``time`` (n, used for time blocks
+    and horizons; ``order`` when omitted). ``fit`` uses the rows in ``train_rows``; ``predict_proba`` the rows asked for.
+    """
+
+    def __init__(self, protocol: str = "unit", horizon: float = 0, top: int = 5, seed: int = SEED, n_jobs: int = -1,
+                 scales=SCALES, learners=LEARNERS):
+        if protocol not in ("unit", "time", "time-blocked"):
+            raise ValueError("protocol must be 'unit', 'time' or 'time-blocked'")
+        self.protocol, self.horizon, self.top, self.seed, self.n_jobs = protocol, horizon, top, seed, n_jobs
+        self.scales, self.learners = tuple(scales), tuple(learners)
+        self.candidates = [f"{s}_{l}" for s in self.scales for l in self.learners]
+
+    # -- features ---------------------------------------------------------------------------------------------------
+    def _panel(self, X, G, unit, order, time):
+        X = np.asarray(X, np.float32); G = np.zeros((len(X), 0), np.float32) if G is None else np.asarray(G, np.float32)
+        unit = np.asarray(unit); order = np.asarray(order); time = order if time is None else np.asarray(time)
+        return X, G, unit, order, time
+
+    def _scale_rows(self, c3_all, catch, parts, rows, n_raw):
+        return self.features_.scales(c3_all[rows], catch, parts["state"][rows], parts["uc"][rows], n_raw)
+
+    # -- fit --------------------------------------------------------------------------------------------------------
+    def fit(self, X, y, unit, order, train_rows, G=None, time=None, reference_rows=None, folds=None):
+        t_start = _time.perf_counter(); X, G, unit, order, time = self._panel(X, G, unit, order, time)
+        tr = np.asarray(train_rows); y = np.asarray(y); ytr = y[tr].astype(int); classes = np.unique(ytr); n_raw = X.shape[1] + G.shape[1]
+        self.features_ = ContextFeatures().fit(X, unit, order, tr, reference_rows); self.n_raw_ = n_raw; self.classes_ = classes
+        c3_all = self.features_.c3(X, G, unit, order); parts = self.features_.panel_parts(X, G, unit, order)
+        catch_tr = self.features_.catch22(X, unit, order, tr) if any(s in ("long", "joint") for s in self.scales) else np.zeros((len(tr), 0), np.float32)
+        full = self._scale_rows(c3_all, catch_tr, parts, tr, n_raw); t_feat = _time.perf_counter()
+
+        if folds is None:
+            folds = unit_folds(unit[tr]) if self.protocol == "unit" else time_blocks(time[tr])
+        oof = {k: np.full((len(tr), len(classes)), np.nan) for k in self.candidates}; jobs = []
+        if self.protocol == "time":  # forward folds: C3 refitted on each fold's training rows, horizon gap
+            for v in (1, 2):
+                va = np.flatnonzero(folds == v)
+                if not len(va):
+                    continue
+                fit = np.flatnonzero((folds < v) & (time[tr] + self.horizon < time[tr][va].min()))
+                if not len(fit):
+                    continue  # the horizon gap leaves no earlier training row: this block is not validated
+                mean, sd = np.nanmean(X[tr[fit]], 0), np.maximum(np.nanstd(X[tr[fit]], 0), 1e-3)
+                sc = self.features_.scales(self.features_.c3(X, G, unit, order, mean, sd)[tr], catch_tr, parts["state"][tr], parts["uc"][tr], n_raw)
+                for s in self.scales:
+                    for l in self.learners:
+                        jobs.append((f"{s}_{l}", l, sc[s][fit], ytr[fit], sc[s][va], va))
+        else:
+            for g in np.unique(folds):
+                va = np.flatnonzero(folds == g); fit = np.flatnonzero(folds != g)
+                for s in self.scales:
+                    for l in self.learners:
+                        jobs.append((f"{s}_{l}", l, full[s][fit], ytr[fit], full[s][va], va))
+        out = Parallel(n_jobs=self.n_jobs)(delayed(_job)(l, self.seed, Xt, yt, Xq, classes, (k, va)) for k, l, Xt, yt, Xq, va in jobs)
+        fit_s = 0.
+        for (k, va), P, _, a, b in out:
+            oof[k][va] = P; fit_s += a + b
+        val = ~np.isnan(oof[self.candidates[0]][:, 0])
+        scores = {k: f1(ytr[val], classes[oof[k][val].argmax(1)], len(classes)) for k in self.candidates}
+        members = sorted(self.candidates, key=lambda k: (-scores[k], self.candidates.index(k)))[: self.top]
+        final = Parallel(n_jobs=self.n_jobs)(delayed(_job)(k.split("_", 1)[1], self.seed, full[k.split("_", 1)[0]], ytr, full[k.split("_", 1)[0]][:1], classes, k) for k in members)
+        self.members_ = {k: fitted for k, _, fitted, _, _ in final}
+        self.report_ = Report(self.protocol, classes.tolist(), scores, members, len(np.unique(folds)), int(val.sum()),
+                              dict(features=t_feat - t_start, candidates=fit_s + sum(a + b for _, _, _, a, b in final), total=_time.perf_counter() - t_start))
+        self._oof = oof; self._val = val
+        return self
+
+    # -- predict ----------------------------------------------------------------------------------------------------
+    def predict_proba(self, X, unit, order, rows, G=None, time=None):
+        X, G, unit, order, time = self._panel(X, G, unit, order, time); rows = np.asarray(rows)
+        c3_all = self.features_.c3(X, G, unit, order); parts = self.features_.panel_parts(X, G, unit, order)
+        need_catch = any(k.split("_", 1)[0] in ("long", "joint") for k in self.members_)
+        catch = self.features_.catch22(X, unit, order, rows) if need_catch else np.zeros((len(rows), 0), np.float32)
+        sc = self._scale_rows(c3_all, catch, parts, rows, self.n_raw_)
+        return sum(predict(f, sc[k.split("_", 1)[0]], self.classes_) for k, f in self.members_.items()) / len(self.members_)
+
+    def predict(self, X, unit, order, rows, G=None, time=None):
+        return self.classes_[self.predict_proba(X, unit, order, rows, G, time).argmax(1)]
