@@ -2,7 +2,7 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24725029.svg)](https://doi.org/10.5281/zenodo.24725029)
 
-**Historical context and learner ensemble with joint selection for sensor and event stream classification.**
+**Historical context and learner ensemble with joint selection for sensor and event stream classification**
 
 HiCLE predicts an event from sensor readings over time: a machine about to fail, a room about to be occupied, a
 patient whose signal changes. It is made for the two situations met in practice: a **new unit** (a machine, patient or
