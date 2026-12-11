@@ -267,7 +267,8 @@ are the class probabilities.
 
 Please cite the accompanying article if you use HiCLE; the full reference will be added once it is published. The
 software is archived on Zenodo, where each release has its own DOI: [10.5281/zenodo.24725029](https://doi.org/10.5281/zenodo.24725029)
-always points to the latest version, and version 1.0.0 has DOI [10.5281/zenodo.24725030](https://doi.org/10.5281/zenodo.24725030).
+always points to the latest version, version 1.1.0 has DOI [10.5281/zenodo.25097875](https://doi.org/10.5281/zenodo.25097875),
+and version 1.0.0 has DOI [10.5281/zenodo.24725030](https://doi.org/10.5281/zenodo.24725030).
 See `CITATION.cff`.
 
 ## License

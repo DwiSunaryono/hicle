@@ -23,11 +23,14 @@ authors:
     affiliation: "Department of Informatics, Institut Teknologi Sepuluh Nopember, Surabaya, Indonesia"
 version: 1.1.0
 date-released: "2026-12-11"
-doi: 10.5281/zenodo.24725029
+doi: 10.5281/zenodo.25097875
 identifiers:
   - type: doi
     value: 10.5281/zenodo.24725029
     description: Concept DOI, all versions
+  - type: doi
+    value: 10.5281/zenodo.25097875
+    description: Version 1.1.0
   - type: doi
     value: 10.5281/zenodo.24725030
     description: Version 1.0.0
