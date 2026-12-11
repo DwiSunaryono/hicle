@@ -45,3 +45,15 @@ def test_quick_evaluate_on_pumps():
     from hicle import evaluate, load_example
     r = evaluate(load_example("pumps"), target="fault_soon", time="step", unit="pump", protocol="unit", n_jobs=1)
     assert 0 <= r.f1 <= 100 and len(r.members) == 5 and "HiCLE F1 on the test data" in str(r)
+
+
+def test_f1_metric():
+    import pytest
+    from sklearn.metrics import f1_score
+    from hicle.model import f1
+    y = np.array([0] * 8 + [1] + [2]); p = np.array([0] * 8 + [0] + [2])
+    assert np.isclose(f1(y, p, 3), 100 * f1_score(y, p, average="macro"))  # default since 1.1.0
+    assert np.isclose(f1(y, p, 3, "mixed"), 100 * f1_score(y, p, average="weighted"))  # the 1.0.0 rule
+    assert np.isclose(f1(y[:9], p[:9], 2, "mixed"), f1(y[:9], p[:9], 2))  # two classes: both rules agree
+    with pytest.raises(ValueError):
+        HiCLE(metric="weighted")

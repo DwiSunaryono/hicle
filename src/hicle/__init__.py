@@ -1,5 +1,5 @@
 """HiCLE: historical context and learner ensemble with joint selection for sensor and event stream classification."""
-__version__ = "1.0.0"   # defined first: the command-line module reads it while the package loads
+__version__ = "1.1.0"   # defined first: the command-line module reads it while the package loads
 
 from .features import SCALES, ContextFeatures
 from .learners import LEARNERS

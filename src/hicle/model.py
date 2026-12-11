@@ -4,7 +4,9 @@ setting, and averaging of the probabilities of the five candidates with the high
 Two deployment protocols are supported:
 
 * ``protocol="unit"``: prediction for units (machines, patients, subjects, stations) without training rows. Inner
-  validation uses three folds formed from groups of training units.
+  validation uses three folds formed from groups of training units. When a fold lacks a training class, the folds are
+  rebuilt so that every fold holds every class (see ``unit_folds``). Channel standardisation of each fold uses the
+  fold's training rows.
 * ``protocol="time"``: prediction for a later period. Inner validation is forward in time: training rows are split into
   three consecutive blocks, block 1 is scored by candidates fitted on block 0 and block 2 by candidates fitted on blocks
   0 and 1. Channel standardisation of each fold uses the fold's training rows, and training rows whose label horizon
@@ -28,16 +30,46 @@ from .progress import Stage, say
 SEED = 20118
 
 
-def f1(y, pred, n_classes: int) -> float:
-    """F1 in percent: macro for two classes, weighted for more."""
+def f1(y, pred, n_classes: int, metric: str = "macro") -> float:
+    """F1 in percent. ``metric="macro"`` (default since 1.1.0): macro-F1 for every task, averaged over the classes
+    present in the true or predicted labels. ``metric="mixed"``: the 1.0.0 rule, macro for two classes and weighted
+    (by class support) for more."""
     from sklearn.metrics import f1_score
-    return 100 * f1_score(y, pred, average="macro" if n_classes == 2 else "weighted")
+    if metric not in ("macro", "mixed"):
+        raise ValueError("metric must be 'macro' or 'mixed'")
+    return 100 * f1_score(y, pred, average="macro" if metric == "macro" or n_classes == 2 else "weighted")
 
 
-def unit_folds(unit_train: np.ndarray, seed: int = 777) -> np.ndarray:
-    """Three inner folds from groups of training units (a random permutation of the units, assigned in turn)."""
-    perm = np.random.default_rng(seed).permutation(np.unique(unit_train)); grp = {u: i % 3 for i, u in enumerate(perm)}
+def _assign(unit_train, k, seed):
+    perm = np.random.default_rng(seed).permutation(np.unique(unit_train)); grp = {u: i % k for i, u in enumerate(perm)}
     return np.array([grp[u] for u in unit_train])
+
+
+def _complete(fold, y, classes):
+    return all(np.isin(classes, y[fold == g]).all() for g in np.unique(fold))
+
+
+def unit_folds(unit_train: np.ndarray, y_train: np.ndarray | None = None, seed: int = 777) -> np.ndarray:
+    """Inner folds from groups of training units: a random permutation of the units, assigned in turn to three folds.
+    With ``y_train``, folds that leave a training class out of some fold are rebuilt: with m the smallest number of
+    training units that hold a class, three folds for m >= 3 and two folds for m = 2, from the first permutation
+    (seeds ``seed`` to ``seed + 199``) whose folds hold every class; for m = 1 the three folds are kept, because that
+    class sits in one unit."""
+    fold = _assign(unit_train, 3, seed)
+    if y_train is None:
+        return fold
+    y_train = np.asarray(y_train); classes = np.unique(y_train)
+    if _complete(fold, y_train, classes):
+        return fold
+    m = min(len(np.unique(unit_train[y_train == c])) for c in classes)
+    if m < 2:
+        return fold
+    k = 3 if m >= 3 else 2
+    for s in range(seed, seed + 200):
+        f = _assign(unit_train, k, s)
+        if _complete(f, y_train, classes):
+            return f
+    return fold
 
 
 def time_blocks(time_train: np.ndarray) -> np.ndarray:
@@ -90,9 +122,12 @@ class HiCLE:
     """
 
     def __init__(self, protocol: str = "unit", horizon: float = 0, top: int = 5, seed: int = SEED, n_jobs: int = -1,
-                 scales=SCALES, learners=LEARNERS, verbose: int = 0):
+                 scales=SCALES, learners=LEARNERS, verbose: int = 0, metric: str = "macro"):
         if protocol not in ("unit", "time", "time-blocked"):
             raise ValueError("protocol must be 'unit', 'time' or 'time-blocked'")
+        if metric not in ("macro", "mixed"):
+            raise ValueError("metric must be 'macro' or 'mixed'")
+        self.metric = metric  # selection score on out-of-fold rows; "mixed" reproduces the 1.0.0 rule
         self.protocol, self.horizon, self.top, self.seed, self.n_jobs = protocol, horizon, top, seed, n_jobs
         self.verbose = verbose  # 0 silent; 1 progress bar and stage lines on stderr
         self.scales, self.learners = tuple(scales), tuple(learners)
@@ -127,7 +162,7 @@ class HiCLE:
         if self.verbose:
             say(f"Computer: {plan}")
         if folds is None:
-            folds = unit_folds(unit[tr]) if self.protocol == "unit" else time_blocks(time[tr])
+            folds = unit_folds(unit[tr], ytr) if self.protocol == "unit" else time_blocks(time[tr])
         oof = {k: np.full((len(tr), len(classes)), np.nan) for k in self.candidates}; jobs = []
         if self.protocol == "time":  # forward folds: C3 refitted on each fold's training rows, horizon gap
             for v in (1, 2):
@@ -145,9 +180,14 @@ class HiCLE:
         else:
             for g in np.unique(folds):
                 va = np.flatnonzero(folds == g); fit = np.flatnonzero(folds != g)
+                if self.protocol == "unit":  # C3 standardised with the fold's training rows
+                    mean, sd = np.nanmean(X[tr[fit]], 0), np.maximum(np.nanstd(X[tr[fit]], 0), 1e-3)
+                    sc = self.features_.scales(self.features_.c3(X, G, unit, order, mean, sd)[tr], catch_tr, parts["state"][tr], parts["uc"][tr], n_raw)
+                else:  # time-blocked: kept as the earlier procedure, for comparison
+                    sc = full
                 for s in self.scales:
                     for l in self.learners:
-                        jobs.append((f"{s}_{l}", l, full[s][fit], ytr[fit], full[s][va], va))
+                        jobs.append((f"{s}_{l}", l, sc[s][fit], ytr[fit], sc[s][va], va))
         fit_s = 0.
         with Stage("2/4 Testing 28 combinations", len(jobs), len(jobs), self.verbose) as st:
             for (k, va), P, _, a, b in Parallel(n_jobs=jobs_n, return_as="generator_unordered")(
@@ -157,7 +197,7 @@ class HiCLE:
             st.note = (f"each scored on held-back units, {rounds} rounds" if self.protocol == "unit"
                        else f"each scored on later parts of the training period, {rounds} rounds")
         val = ~np.isnan(oof[self.candidates[0]][:, 0])
-        scores = {k: f1(ytr[val], classes[oof[k][val].argmax(1)], len(classes)) for k in self.candidates}
+        scores = {k: f1(ytr[val], classes[oof[k][val].argmax(1)], len(classes), self.metric) for k in self.candidates}
         members = sorted(self.candidates, key=lambda k: (-scores[k], self.candidates.index(k)))[: self.top]
         with Stage("3/4 Training the 5 best", len(members), len(members), self.verbose) as st:
             final = []

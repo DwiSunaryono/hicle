@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hicle"
-version = "1.0.0"
+version = "1.1.0"
 description = "HiCLE: historical context and learner ensemble with joint selection for sensor and event stream classification"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "LICENSES/*"]
-authors = [{ name = "Dwi Sunaryono" }]
+authors = [{ name = "Dwi Sunaryono" }, { name = "Irzal Ahmad Sabilla" }, { name = "Robi Ardana Putra" }, { name = "Alief Flostyo Zulfiqor Roshif" }, { name = "Andrianto Purnomo" }]
 requires-python = ">=3.10"
 keywords = ["time series classification", "sensor streams", "context features", "ensemble learning", "grouped cross-validation", "catch22"]
 classifiers = [

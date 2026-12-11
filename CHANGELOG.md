@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0
+- Selection score: macro-F1 for every task (the classes present in the true or predicted labels carry equal weight).
+  1.0.0 used macro-F1 for two classes and support-weighted F1 for more; `HiCLE(metric="mixed")` and
+  `f1(..., metric="mixed")` keep that rule for comparison.
+- Unit protocol: the cross-channel standardisation of the short-context features is fitted on the training rows of
+  each inner fold, as in the time protocol, instead of on all training rows. The final refit still uses all training
+  rows, so predictions change only through the selected candidates.
+- Unit protocol: `unit_folds(unit_train, y_train)` rebuilds the inner folds when a fold lacks a training class. With m
+  the smallest number of training units holding a class, three folds for m >= 3 and two folds for m = 2, from the
+  first unit permutation (seeds 777 to 976) whose folds hold every class; for m = 1 the three folds are kept.
+  `HiCLE.fit` passes the training labels; calling `unit_folds` without labels keeps the 1.0.0 folds.
+- Reproduces the corrected per-task results of the accompanying article (identical inner folds on all 160 new-unit
+  tasks; identical committee and F1 on the checked tasks).
+
 ## 1.0.0
 - First release of HiCLE (historical context and learner ensemble): four context scales, seven fixed-setting learners,
   deployment-aligned inner validation (unit groups; forward time blocks with per-fold standardisation and horizon gap),

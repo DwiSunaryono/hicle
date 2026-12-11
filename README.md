@@ -118,7 +118,7 @@ df = load_example("pumps")          # columns: pump, step, vibration, temperatur
 print(df.head())
 
 result = evaluate(df, target="fault_soon", time="step", unit="pump", protocol="unit")
-print(result)                       # F1 of HiCLE and of two simple models, and the 5 combinations it chose
+print(result)                       # macro-F1 of HiCLE and of two simple models, and the 5 combinations it chose
 ```
 
 or, from the command line:
@@ -142,7 +142,7 @@ hicle demo --example occupancy  # real data, later period: UCI Occupancy, room o
 TEST up to 10,000), which takes several minutes. Times are for a desktop CPU with 4 to 16 cores; the first run adds
 10 to 20 s once, while the catch22 features are compiled.
 
-Every demo prints TEST F1 of HiCLE against LightGBM on the current row only and HGB on a fixed short window, the five
+Every demo prints TEST macro-F1 of HiCLE against LightGBM on the current row only and HGB on a fixed short window, the five
 selected members, and a short panel, *What this demo shows*, that names the next example to try.
 
 While it runs, a progress bar on the terminal shows each stage: context features of the training rows, inner
@@ -205,7 +205,7 @@ train, test = rng.choice(train, 1500, replace=False), rng.choice(test, 1500, rep
 
 m = HiCLE(protocol="unit", verbose=1).fit(p["X"], p["y"], p["unit"], p["order"], train, G=p["G"])
 pred = m.predict(p["X"], p["unit"], p["order"], test, G=p["G"])
-print("F1 on engines never seen in training:", round(f1(p["y"][test], pred, len(m.classes_)), 2))
+print("Macro-F1 on engines never seen in training:", round(f1(p["y"][test], pred, len(m.classes_)), 2))
 for k in m.report_.members:              # the 5 combinations HiCLE chose
     print("  ", label(k))
 ```
@@ -228,7 +228,7 @@ m = HiCLE(protocol="time", horizon=15, verbose=1).fit(p["X"], p["y"], p["unit"],
 proba = m.predict_proba(p["X"], p["unit"], p["order"], test, G=p["G"])
 print("class names:", p["labels"])      # the columns of proba, in this order
 print(proba[:5].round(3))
-print("F1 on the later period:", round(f1(p["y"][test], proba.argmax(1), len(m.classes_)), 2))
+print("Macro-F1 on the later period:", round(f1(p["y"][test], proba.argmax(1), len(m.classes_)), 2))
 ```
 
 **Fit once, save, and predict new units later.** Pumps P1 to P4 are used for training; P5 to P8 arrive later:
@@ -266,9 +266,9 @@ are the class probabilities.
 ## Citation
 
 Please cite the accompanying article if you use HiCLE; the full reference will be added once it is published. The
-software is archived on Zenodo: version 1.0.0 has DOI [10.5281/zenodo.24725030](https://doi.org/10.5281/zenodo.24725030),
-and [10.5281/zenodo.24725029](https://doi.org/10.5281/zenodo.24725029) always points to the latest version. See
-`CITATION.cff`.
+software is archived on Zenodo, where each release has its own DOI: [10.5281/zenodo.24725029](https://doi.org/10.5281/zenodo.24725029)
+always points to the latest version, and version 1.0.0 has DOI [10.5281/zenodo.24725030](https://doi.org/10.5281/zenodo.24725030).
+See `CITATION.cff`.
 
 ## License
 

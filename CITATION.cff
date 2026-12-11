@@ -9,8 +9,21 @@ authors:
   - family-names: Sunaryono
     given-names: Dwi
     affiliation: "Department of Informatics, Institut Teknologi Sepuluh Nopember, Surabaya, Indonesia"
-version: 1.0.0
-doi: 10.5281/zenodo.24725030
+  - family-names: Sabilla
+    given-names: Irzal Ahmad
+    affiliation: "Department of Information Technology, Institut Teknologi Sepuluh Nopember, Surabaya, Indonesia"
+  - family-names: Putra
+    given-names: Robi Ardana
+    affiliation: "Department of Informatics, Institut Teknologi Sepuluh Nopember, Surabaya, Indonesia"
+  - family-names: Roshif
+    given-names: Alief Flostyo Zulfiqor
+    affiliation: "Department of Informatics, Institut Teknologi Sepuluh Nopember, Surabaya, Indonesia"
+  - family-names: Purnomo
+    given-names: Andrianto
+    affiliation: "Department of Informatics, Institut Teknologi Sepuluh Nopember, Surabaya, Indonesia"
+version: 1.1.0
+date-released: "2026-12-11"
+doi: 10.5281/zenodo.24725029
 identifiers:
   - type: doi
     value: 10.5281/zenodo.24725029
