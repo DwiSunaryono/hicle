@@ -22,8 +22,8 @@ authors:
     given-names: Andrianto
     affiliation: "Department of Informatics, Institut Teknologi Sepuluh Nopember, Surabaya, Indonesia"
 version: 1.2.0
-date-released: "2026-12-11"
-doi: 10.5281/zenodo.25097875
+date-released: "2026-12-13"
+doi: 10.5281/zenodo.24725029
 identifiers:
   - type: doi
     value: 10.5281/zenodo.24725029
@@ -34,6 +34,9 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.24725030
     description: Version 1.0.0
+  - type: doi
+    value: 10.5281/zenodo.25146584
+    description: Reproduction data of the accompanying article (stored predictions and per-task results)
 license: MIT
 repository-code: "https://github.com/DwiSunaryono/hicle"
 keywords:
