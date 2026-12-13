@@ -6,4 +6,5 @@ __pycache__/
 .pytest_cache/
 reproduction/*
 !reproduction/tuning/
+!reproduction/paper/
 zenodo/

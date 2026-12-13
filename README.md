@@ -290,3 +290,10 @@ pip install -r requirements-reproduction.txt hicle
 The folder [`reproduction/tuning/`](reproduction/tuning/) holds the comparison of fixed and tuned learner settings
 reported in the accompanying article: the protocol, the runners, the per-task scores, and `eval_tuned.py`, which
 recomputes the reported contrasts from those scores (see [`reproduction/tuning/README.md`](reproduction/tuning/README.md)).
+
+The folder [`reproduction/paper/`](reproduction/paper/) regenerates every analysis result, table, and figure of the
+accompanying article from the stored candidate predictions: `run_all.sh` runs the analysis, table, and figure scripts,
+and `verify.py` compares the outputs with the published tables and figures. The stored predictions and per-task results
+(about 8.1 GB) are archived on Zenodo ([DATA DOI — to be filled]); see
+[`reproduction/paper/README.md`](reproduction/paper/README.md) for the steps, the dataset manifest with SHA-256 digests,
+and the data that cannot be redistributed.

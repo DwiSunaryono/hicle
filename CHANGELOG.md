@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+- Adds `reproduction/paper/`: the scripts that regenerate every analysis result, table, and figure of the accompanying
+  article from the stored candidate predictions, a verification script, the dataset manifest with SHA-256 digests of the
+  prepared panels, and the split-integrity audit. The stored predictions are archived on Zenodo.
+- Library code is unchanged from 1.1.0 apart from the version number.
+
 ## 1.1.0
 - Selection score: macro-F1 for every task (the classes present in the true or predicted labels carry equal weight).
   1.0.0 used macro-F1 for two classes and support-weighted F1 for more; `HiCLE(metric="mixed")` and
