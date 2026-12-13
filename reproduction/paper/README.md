@@ -8,8 +8,7 @@ rebuilds features and candidate predictions from prepared panels.
 ## Getting the data
 
 This folder holds the scripts and small files of the package. The complete package, with the stored candidate
-predictions and per-task results (about 8.1 GB), is archived on Zenodo: [DATA DOI — to be filled after the data record
-is reserved]. Download the seven `hicle_reproduction_part*.zip` files, check them against `SHA256SUMS.txt`, and extract
+predictions and per-task results (about 8.1 GB), is archived on Zenodo: [doi:10.5281/zenodo.25146584](https://doi.org/10.5281/zenodo.25146584). Download the seven `hicle_reproduction_part*.zip` files, check them against `SHA256SUMS.txt`, and extract
 every archive into one folder; the archives share the root folder `hicle_reproduction/`, which contains this folder's
 files as well. Run the commands below inside that folder.
 

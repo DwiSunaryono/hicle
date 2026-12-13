@@ -294,6 +294,6 @@ recomputes the reported contrasts from those scores (see [`reproduction/tuning/R
 The folder [`reproduction/paper/`](reproduction/paper/) regenerates every analysis result, table, and figure of the
 accompanying article from the stored candidate predictions: `run_all.sh` runs the analysis, table, and figure scripts,
 and `verify.py` compares the outputs with the published tables and figures. The stored predictions and per-task results
-(about 8.1 GB) are archived on Zenodo ([DATA DOI — to be filled]); see
+(about 8.1 GB) are archived on Zenodo ([doi:10.5281/zenodo.25146584](https://doi.org/10.5281/zenodo.25146584)); see
 [`reproduction/paper/README.md`](reproduction/paper/README.md) for the steps, the dataset manifest with SHA-256 digests,
 and the data that cannot be redistributed.
