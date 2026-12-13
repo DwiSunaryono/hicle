@@ -5,6 +5,9 @@ Framework for Historical Context Selection in Predictive Decision-Making* from t
 model is trained by `run_all.sh`. The HiCLE method itself is the Python package `hicle` (PyPI, version 1.1.0), which
 rebuilds features and candidate predictions from prepared panels.
 
+Version numbers: `hicle==1.1.0` is the Python package pinned for reproduction (its library code is identical to
+1.2.0); 1.2.0 is the repository release that adds these reproduction materials.
+
 ## Getting the data
 
 This folder holds the scripts and small files of the package. The complete package, with the stored candidate
